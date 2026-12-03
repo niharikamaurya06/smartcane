@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "author": "SmartCane",
+  "editor": "wokwi",
+  "parts": [
+    { "type": "board-esp32-devkit-c-v4", "id": "esp", "top": 140, "left": 460, "attrs": {} },
+    { "type": "wokwi-hc-sr04", "id": "ultrasonic", "top": -30, "left": 120, "attrs": { "distance": "120" } },
+    { "type": "wokwi-resistor", "id": "r1", "top": 180, "left": 250, "rotate": 90, "attrs": { "value": "1000" } },
+    { "type": "wokwi-resistor", "id": "r2", "top": 290, "left": 250, "rotate": 90, "attrs": { "value": "2000" } },
+    { "type": "wokwi-buzzer", "id": "buzzer", "top": 330, "left": 100, "attrs": { "volume": "0.1" } }
+  ],
+  "connections": [
+    [ "esp:TX", "$serialMonitor:RX", "", [] ],
+    [ "esp:RX", "$serialMonitor:TX", "", [] ],
+    [ "ultrasonic:VCC", "esp:5V", "red", [ "v330", "h300" ] ],
+    [ "ultrasonic:TRIG", "esp:25", "orange", [ "v40", "h250", "v140" ] ],
+    [ "ultrasonic:ECHO", "r1:1", "purple", [ "v60", "h30" ] ],
+    [ "r1:2", "r2:1", "purple", [] ],
+    [ "r1:2", "esp:26", "purple", [ "h0" ] ],
+    [ "ultrasonic:GND", "esp:GND.1", "black", [ "v20", "h170", "v260" ] ],
+    [ "r2:2", "esp:GND.1", "black", [ "v10", "h0" ] ],
+    [ "buzzer:2", "esp:27", "green", [ "v-50", "h0" ] ],
+    [ "buzzer:1", "esp:GND.1", "black", [ "v-30", "h0" ] ]
+  ],
+  "dependencies": {}
+}

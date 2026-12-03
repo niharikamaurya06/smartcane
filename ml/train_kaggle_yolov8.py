@@ -172,9 +172,10 @@ def build_yolo_dataset(dataset_root: Path, work_dir: Path) -> tuple[Path, list[s
             f"No paired image + .txt YOLO labels found inside {dataset_root}."
         )
 
-    # Check a quick sample of label files in case there are more classes than expected
+    # Scan every label file: a class id beyond the name list would otherwise
+    # crash training or silently mislabel detections.
     max_class_id = -1
-    for _, lbl in pairs[:200]:
+    for _, lbl in pairs:
         for line in lbl.read_text(encoding="utf-8", errors="ignore").splitlines():
             toks = line.strip().split()
             if toks:
@@ -260,11 +261,14 @@ def main():
     target_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(best_weights, target_dir / "best.pt")
 
+    # Take class names from the trained weights so labels.json always matches
+    # the model's output channels, whatever the dataset discovery found.
+    best_model = YOLO(str(best_weights))
+    model_labels = [best_model.names[i] for i in range(len(best_model.names))]
     with open(target_dir / "labels.json", "w", encoding="utf-8") as f:
-        json.dump(labels, f, indent=2)
+        json.dump(model_labels, f, indent=2)
 
     log("Exporting best.pt to ONNX format for browser inference (best.onnx)...")
-    best_model = YOLO(str(best_weights))
     export_path = Path(best_model.export(format="onnx", imgsz=640, opset=12))
 
     if export_path.is_dir():

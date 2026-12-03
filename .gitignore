@@ -1,3 +1,6 @@
 __pycache__/
 *.pyc
 ml_work/
+
+# Downloaded training output (unzip into app/models/custom/)
+smartcane_model.zip

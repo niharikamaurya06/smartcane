@@ -232,3 +232,73 @@ test('rgbaToNchwFloat32 converts RGBA pixels into normalized NCHW planes for ONN
   assert.ok(Math.abs(nchw[4] - 128 / 255) < 1e-4);
   assert.ok(Math.abs(nchw[5] - 64 / 255) < 1e-4);
 });
+
+test('computeLetterbox fits a 4:3 frame into 640x640 with even vertical padding', () => {
+  const lb = Core.computeLetterbox(640, 480, 640);
+  assert.equal(lb.scale, 1);
+  assert.equal(lb.newWidth, 640);
+  assert.equal(lb.newHeight, 480);
+  assert.equal(lb.padX, 0);
+  assert.equal(lb.padY, 80);
+
+  const portrait = Core.computeLetterbox(720, 1280, 640);
+  assert.equal(portrait.newWidth, 360);
+  assert.equal(portrait.newHeight, 640);
+  assert.equal(portrait.padX, 140);
+  assert.equal(portrait.padY, 0);
+});
+
+test('unletterboxBox maps model-input boxes back to the original frame', () => {
+  const lb = Core.computeLetterbox(640, 480, 640); // 80px bars top and bottom
+  // Box covering the whole picture area (inside the bars) maps to the full frame
+  assert.deepEqual(Core.unletterboxBox([0, 80 / 640, 1, 560 / 640], lb), [0, 0, 1, 1]);
+  // Box centered in the model input stays centered and keeps its true height
+  const [x1, y1, x2, y2] = Core.unletterboxBox([0.25, 0.25, 0.75, 0.75], lb);
+  assert.ok(Math.abs(x1 - 0.25) < 1e-9 && Math.abs(x2 - 0.75) < 1e-9);
+  assert.ok(Math.abs(y1 - (160 - 80) / 480) < 1e-9);
+  assert.ok(Math.abs(y2 - (480 - 80) / 480) < 1e-9);
+  // Boxes reaching into the padding are clamped to the frame
+  assert.deepEqual(Core.unletterboxBox([0, 0, 1, 1], lb), [0, 0, 1, 1]);
+});
+
+test('hazardThresholdFor lowers the cutoff for walking hazards, with a floor', () => {
+  assert.ok(Math.abs(Core.hazardThresholdFor(0.45) - 0.30) < 1e-9);
+  assert.equal(Core.hazardThresholdFor(0.25), 0.2);
+  assert.ok(Core.isHazardLabel('Stairs'));
+  assert.ok(Core.isHazardLabel('Path Holes'));
+  assert.ok(Core.isHazardLabel('path_holes'));
+  assert.ok(Core.isHazardLabel('Barriers'));
+  assert.ok(!Core.isHazardLabel('Person'));
+  assert.ok(!Core.isHazardLabel(undefined));
+});
+
+test('decodeYoloV8Output keeps low-score hazards and lists them before other objects', () => {
+  const labels = ['Person', 'Stairs', 'Chair'];
+  const numClasses = labels.length;
+  const numAnchors = 3;
+  const data = new Float32Array((4 + numClasses) * numAnchors);
+  const set = (row, anchor, v) => { data[row * numAnchors + anchor] = v; };
+  // anchor 0: person 0.80 on the left
+  // anchor 1: stairs 0.32 in the center (but chair 0.40 on the same box)
+  // anchor 2: chair 0.35 on the right (below the 0.45 cutoff)
+  [[0.2, 0.5], [0.5, 0.5], [0.8, 0.5]].forEach(([x, y], a) => {
+    set(0, a, x); set(1, a, y); set(2, a, 0.1); set(3, a, 0.1);
+  });
+  set(4 + 0, 0, 0.80);
+  set(4 + 1, 1, 0.32);
+  set(4 + 2, 1, 0.40);
+  set(4 + 2, 2, 0.35);
+
+  const plain = Core.decodeYoloV8Output(data, numClasses, numAnchors, labels, { confThreshold: 0.45 });
+  assert.deepEqual(plain.map((d) => d.label), ['Person']);
+
+  const dets = Core.decodeYoloV8Output(data, numClasses, numAnchors, labels, {
+    confThreshold: 0.45,
+    hazardThreshold: Core.hazardThresholdFor(0.45)
+  });
+  assert.deepEqual(dets.map((d) => d.label), ['Stairs', 'Person']);
+  assert.equal(dets[0].hazard, true);
+  assert.equal(dets[1].hazard, false);
+  assert.ok(Math.abs(dets[0].score - 0.32) < 1e-6);
+});
+

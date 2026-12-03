@@ -13,7 +13,11 @@
 
   const Core = root.SmartCaneCore;
 
-  const ORT_CDN = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js';
+  // WebGPU bundle (WebGPU + WASM fallback) for phones that expose a GPU adapter,
+  // plain WASM bundle otherwise (smaller download). The default ort.min.js bundle
+  // uses the deprecated WebGL backend, which lacks some YOLOv8 operators.
+  const ORT_WEBGPU_CDN = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.webgpu.min.js';
+  const ORT_WASM_CDN = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.wasm.min.js';
   const ORT_WASM_BASE = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
   const TFJS_CDN = 'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js';
   const COCO_CDN = 'https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js';
@@ -34,6 +38,9 @@
         return;
       }
       const script = document.createElement('script');
+      // CORS mode so the service worker gets a readable (cacheable) response
+      // instead of an opaque one, which keeps detection working offline.
+      script.crossOrigin = 'anonymous';
       script.src = src;
       script.async = true;
       script.onload = () => {
@@ -43,6 +50,15 @@
       script.onerror = () => reject(new Error(`Failed to load ${src}`));
       document.head.appendChild(script);
     });
+  }
+
+  async function hasWebGpu() {
+    try {
+      if (!navigator.gpu || typeof navigator.gpu.requestAdapter !== 'function') return false;
+      return Boolean(await navigator.gpu.requestAdapter());
+    } catch (_) {
+      return false;
+    }
   }
 
   class VisionDetector {
@@ -68,7 +84,7 @@
       this.customLabels = [];
       this.yoloInputSize = 640;
 
-      // Offscreen canvas for resizing frames to YOLOv8 ONNX 640x640 input
+      // Offscreen canvas holding the letterboxed YOLOv8 input frame (640x640)
       this.prepCanvas = document.createElement('canvas');
       this.prepCtx = this.prepCanvas.getContext('2d', { willReadFrequently: true });
     }
@@ -94,17 +110,17 @@
         try {
           const onnxHead = await fetch(CUSTOM_ONNX_URL, { method: 'HEAD' });
           if (onnxHead.ok) {
-            this.onStatus('Loading ONNX Runtime & custom Kaggle YOLOv8 model...');
-            await loadScriptOnce(ORT_CDN);
+            const useWebGpu = await hasWebGpu();
+            this.onStatus(`Loading ONNX Runtime (${useWebGpu ? 'WebGPU' : 'WASM'}) & custom Kaggle YOLOv8 model...`);
+            await loadScriptOnce(useWebGpu ? ORT_WEBGPU_CDN : ORT_WASM_CDN);
             root.ort.env.wasm.wasmPaths = ORT_WASM_BASE;
             this.customLabels = customLabels;
+            // ORT tries providers in order and falls back to WASM if WebGPU fails to init.
             this.model = await root.ort.InferenceSession.create(CUSTOM_ONNX_URL, {
-              executionProviders: ['webgl', 'wasm']
+              executionProviders: useWebGpu ? ['webgpu', 'wasm'] : ['wasm']
             });
             this.modelType = 'custom-onnx';
-            this.prepCanvas.width = this.yoloInputSize;
-            this.prepCanvas.height = this.yoloInputSize;
-            this.onStatus(`Model ready: Custom Kaggle YOLOv8 ONNX (${this.customLabels.length} classes)`);
+            this.onStatus(`Model ready: Custom Kaggle YOLOv8 ONNX, ${useWebGpu ? 'WebGPU' : 'WASM'} (${this.customLabels.length} classes)`);
             return;
           }
         } catch (err) {
@@ -212,6 +228,28 @@
       this.onDetections([]);
     }
 
+    /**
+     * Draws the current video frame onto prepCanvas letterboxed to the model's
+     * square input (aspect ratio kept, gray 114 padding, as in YOLOv8 training).
+     * Returns the geometry needed to map boxes back to the camera frame.
+     */
+    drawLetterboxedFrame() {
+      const size = this.yoloInputSize;
+      if (this.prepCanvas.width !== size || this.prepCanvas.height !== size) {
+        this.prepCanvas.width = size;
+        this.prepCanvas.height = size;
+      }
+      const lb = Core.computeLetterbox(this.video.videoWidth, this.video.videoHeight, size);
+      this.prepCtx.fillStyle = 'rgb(114, 114, 114)';
+      this.prepCtx.fillRect(0, 0, size, size);
+      this.prepCtx.drawImage(this.video, lb.padX, lb.padY, lb.newWidth, lb.newHeight);
+      return lb;
+    }
+
+    mapToCameraFrame(detections, letterbox) {
+      return detections.map((det) => ({ ...det, bbox: Core.unletterboxBox(det.bbox, letterbox) }));
+    }
+
     async detectFrame() {
       if (!this.model || this.video.readyState < 2) return [];
       this.syncCanvasSize();
@@ -238,7 +276,7 @@
 
       if (this.modelType === 'custom-onnx') {
         const size = this.yoloInputSize;
-        this.prepCtx.drawImage(this.video, 0, 0, size, size);
+        const letterbox = this.drawLetterboxedFrame();
         const imgData = this.prepCtx.getImageData(0, 0, size, size).data;
         const nchw = Core.rgbaToNchwFloat32(imgData, size, size);
         const inputName = this.model.inputNames[0];
@@ -249,18 +287,21 @@
         const numFeatures = out.dims[1];
         const numAnchors = out.dims[2];
         const numClasses = numFeatures - 4;
-        return Core.decodeYoloV8Output(out.data, numClasses, numAnchors, this.customLabels, {
+        const detections = Core.decodeYoloV8Output(out.data, numClasses, numAnchors, this.customLabels, {
           confThreshold: this.confThreshold,
+          hazardThreshold: Core.hazardThresholdFor(this.confThreshold),
           inputSize: size
         });
+        return this.mapToCameraFrame(detections, letterbox);
       }
 
       // Custom YOLOv8 TF.js graph model path
       const tf = root.tf;
       const size = this.yoloInputSize;
+      const letterbox = this.drawLetterboxedFrame();
       const inputTensor = tf.tidy(() =>
-        tf.browser.fromPixels(this.video)
-          .resizeBilinear([size, size])
+        tf.browser.fromPixels(this.prepCanvas)
+          .toFloat()
           .div(255.0)
           .expandDims(0)
       );
@@ -274,10 +315,12 @@
         const numFeatures = shape[1];
         const numAnchors = shape[2];
         const numClasses = numFeatures - 4;
-        return Core.decodeYoloV8Output(flat, numClasses, numAnchors, this.customLabels, {
+        const detections = Core.decodeYoloV8Output(flat, numClasses, numAnchors, this.customLabels, {
           confThreshold: this.confThreshold,
+          hazardThreshold: Core.hazardThresholdFor(this.confThreshold),
           inputSize: size
         });
+        return this.mapToCameraFrame(detections, letterbox);
       } finally {
         inputTensor.dispose();
         if (outputTensor) outputTensor.dispose();

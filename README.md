@@ -23,7 +23,8 @@ smartcane/
 │   ├── sw.js                   # Offline service worker
 │   └── icons/                  # App icons (SVG + 192px/512px PNG)
 ├── ml/
-│   └── train_kaggle_yolov8.py  # Train & export Kaggle 35-class dataset to TF.js
+│   ├── smartcane_yolov8_kaggle.ipynb # Kaggle notebook: train, export & check best.onnx
+│   └── train_kaggle_yolov8.py  # Same pipeline as a plain script (exports ONNX)
 ├── tests/
 │   └── core.test.js            # Automated Node.js unit tests for app/core.js
 ├── docs/
@@ -133,13 +134,17 @@ This repository includes a GitHub Actions workflow (`.github/workflows/deploy-pa
 
 A Kaggle dataset contains labeled training images, not a pre-trained browser model. So the app works out-of-the-box with **TensorFlow.js COCO-SSD (80 everyday classes)**, and automatically upgrades to your **custom 35-class assistive model** once trained and exported:
 
-1. Run [ml/train_kaggle_yolov8.py](ml/train_kaggle_yolov8.py) in Google Colab (T4 GPU), Kaggle Notebooks, or local Python:
+1. Easiest: upload [ml/smartcane_yolov8_kaggle.ipynb](ml/smartcane_yolov8_kaggle.ipynb) to Kaggle (*Create → Notebook → File → Import Notebook*), turn on **GPU T4** and **Internet**, and **Run All**. It trains, exports, checks the ONNX model and gives you `smartcane_model.zip`. Or run the plain script in a Kaggle Notebook or Google Colab:
    ```bash
-   pip install ultralytics kagglehub pyyaml tensorflowjs
-   python ml/train_kaggle_yolov8.py
+   pip install -q ultralytics
+   python -u ml/train_kaggle_yolov8.py
    ```
-2. The script downloads `samuelayman/object-detection`, trains `yolov8n.pt`, and exports TensorFlow.js files (`model.json`, `group1-shard*.bin`, and `labels.json`) into `app/models/custom/`.
-3. Refresh the PWA — `app/vision.js` detects `app/models/custom/model.json` automatically and switches to your 35-class Kaggle detector.
+2. The script trains `yolov8n.pt` on `samuelayman/object-detection` and writes `best.onnx` and `labels.json` into `app/models/custom/`.
+3. Copy those two files into `app/models/custom/` in this repo and redeploy. `app/vision.js` finds `best.onnx` automatically and switches to your 35-class detector, running on **WebGPU** where the phone supports it and **WASM** otherwise.
+
+### Offline use
+
+The first time you tap **Start camera** while online, the service worker saves the detector runtime and model weights in a dedicated cache. After that, camera detection keeps working with no internet connection. When you deploy a new `best.onnx`, the app keeps using the cached model and checks for a newer one in the background, so the new model is used from the next camera start.
 
 ---
 
